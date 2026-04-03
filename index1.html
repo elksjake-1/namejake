@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>建筑模型展示</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #1a1a1a;
+      color: #ffffff;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    h1 {
+      text-align: center;
+      padding: 12px;
+      font-size: 18px;
+      background: #111;
+      border-bottom: 1px solid #333;
+      letter-spacing: 2px;
+    }
+
+    #viewer {
+      flex: 1;
+      position: relative;
+    }
+
+    canvas {
+      display: block;
+      width: 100% !important;
+      height: 100% !important;
+    }
+
+    #controls {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      padding: 14px;
+      background: #111;
+      border-top: 1px solid #333;
+      flex-wrap: wrap;
+    }
+
+    .part-btn {
+      padding: 10px 20px;
+      font-size: 14px;
+      border: 2px solid #555;
+      background: #222;
+      color: #ccc;
+      cursor: pointer;
+      border-radius: 4px;
+      transition: all 0.2s;
+      min-width: 110px;
+    }
+
+    .part-btn:hover {
+      border-color: #aaa;
+      color: #fff;
+      background: #333;
+    }
+
+    .part-btn.active {
+      border-color: #ffcc00;
+      color: #ffcc00;
+      background: #2a2500;
+    }
+
+    .part-btn.all-btn {
+      border-color: #4488ff;
+      color: #88bbff;
+    }
+
+    .part-btn.all-btn:hover,
+    .part-btn.all-btn.active {
+      background: #001a44;
+      border-color: #88bbff;
+      color: #fff;
+    }
+
+    #loading {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      font-size: 16px;
+      color: #aaa;
+      text-align: center;
+    }
+
+    #hint {
+      position: absolute;
+      bottom: 10px;
+      right: 14px;
+      font-size: 11px;
+      color: #555;
+    }
+  </style>
+</head>
+<body>
+
+<h1>建筑模型展示</h1>
+
+<div id="viewer">
+  <div id="loading">加载中...</div>
+  <div id="hint">拖动旋转 · 滚轮缩放 · 右键平移</div>
+</div>
+
+<div id="controls">
+  <button class="part-btn all-btn active" onclick="showAll()">全部显示</button>
+  <button class="part-btn" onclick="highlight(0)">Facade</button>
+  <button class="part-btn" onclick="highlight(1)">View Founder</button>
+  <button class="part-btn" onclick="highlight(2)">Frame</button>
+  <button class="part-btn" onclick="highlight(3)">Floor</button>
+  <button class="part-btn" onclick="highlight(4)">Ramp</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const PARTS = [
+  { name: "Facade",       file: "Facade.glb" },
+  { name: "View Founder", file: "View_founder.glb" },
+  { name: "Frame",        file: "Frame.glb" },
+  { name: "Floor",        file: "Floor.glb" },
+  { name: "Ramp",         file: "Ramp.glb" },
+];
+const DIM_OPACITY = 0.15;
+
+const viewer = document.getElementById('viewer');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.shadowMap.enabled = true;
+renderer.outputEncoding = THREE.sRGBEncoding;
+viewer.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1a1a);
+
+const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 1000);
+camera.position.set(5, 4, 7);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
+dirLight.position.set(5, 10, 5);
+scene.add(dirLight);
+const dirLight2 = new THREE.DirectionalLight(0xffffff, 0.3);
+dirLight2.position.set(-5, 3, -5);
+scene.add(dirLight2);
+
+class OrbitControls {
+  constructor(camera, domElement) {
+    this.camera = camera;
+    this.domElement = domElement;
+    this.target = new THREE.Vector3();
+    this._spherical = new THREE.Spherical().setFromVector3(camera.position);
+    this._isDragging = false;
+    this._isPanning = false;
+    this._lastMouse = { x: 0, y: 0 };
+
+    domElement.addEventListener('mousedown', e => {
+      if (e.button === 2) this._isPanning = true;
+      else this._isDragging = true;
+      this._lastMouse = { x: e.clientX, y: e.clientY };
+    });
+    window.addEventListener('mouseup', () => { this._isDragging = false; this._isPanning = false; });
+    window.addEventListener('mousemove', e => {
+      const dx = e.clientX - this._lastMouse.x;
+      const dy = e.clientY - this._lastMouse.y;
+      this._lastMouse = { x: e.clientX, y: e.clientY };
+      if (this._isDragging) {
+        this._spherical.theta -= dx * 0.008;
+        this._spherical.phi -= dy * 0.008;
+        this._spherical.phi = Math.max(0.1, Math.min(Math.PI - 0.1, this._spherical.phi));
+      }
+      if (this._isPanning) {
+        const panSpeed = this._spherical.radius * 0.001;
+        const right = new THREE.Vector3().crossVectors(
+          new THREE.Vector3().subVectors(camera.position, this.target).normalize(),
+          new THREE.Vector3(0, 1, 0)
+        ).normalize();
+        this.target.addScaledVector(right, -dx * panSpeed);
+        this.target.addScaledVector(new THREE.Vector3(0, 1, 0), dy * panSpeed);
+      }
+      this.update();
+    });
+    domElement.addEventListener('wheel', e => {
+      this._spherical.radius *= 1 + e.deltaY * 0.001;
+      this._spherical.radius = Math.max(0.5, Math.min(100, this._spherical.radius));
+      this.update();
+    });
+    domElement.addEventListener('contextmenu', e => e.preventDefault());
+    this.update();
+  }
+  update() {
+    const pos = new THREE.Vector3().setFromSpherical(this._spherical);
+    this.camera.position.copy(pos.add(this.target));
+    this.camera.lookAt(this.target);
+  }
+}
+
+const controls = new OrbitControls(camera, renderer.domElement);
+
+const loaderScript = document.createElement('script');
+loaderScript.src = 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js';
+document.head.appendChild(loaderScript);
+
+const models = new Array(PARTS.length).fill(null);
+const originalMaterials = new Map();
+let loadedCount = 0;
+
+loaderScript.onload = () => {
+  const loader = new THREE.GLTFLoader();
+  const loadingEl = document.getElementById('loading');
+  loadingEl.textContent = `加载中 0 / ${PARTS.length}`;
+
+  PARTS.forEach((part, i) => {
+    loader.load(
+      part.file,
+      (gltf) => {
+        const model = gltf.scene;
+        const box = new THREE.Box3().setFromObject(model);
+        const center = box.getCenter(new THREE.Vector3());
+        model.position.sub(center);
+
+        model.traverse(child => {
+          if (child.isMesh) {
+            originalMaterials.set(child.uuid, {
+              material: child.material,
+              transparent: child.material.transparent,
+              opacity: child.material.opacity,
+            });
+          }
+        });
+
+        models[i] = model;
+        scene.add(model);
+        loadedCount++;
+
+        if (loadedCount === PARTS.length) {
+          loadingEl.style.display = 'none';
+          fitCamera();
+        } else {
+          loadingEl.textContent = `加载中 ${loadedCount} / ${PARTS.length}`;
+        }
+      },
+      undefined,
+      (err) => {
+        loadedCount++;
+        console.warn(`无法加载 ${part.file}:`, err);
+        if (loadedCount === PARTS.length) {
+          loadingEl.textContent = '部分文件加载失败，请检查文件名';
+          setTimeout(() => loadingEl.style.display = 'none', 3000);
+        } else {
+          loadingEl.textContent = `加载中 ${loadedCount} / ${PARTS.length}`;
+        }
+      }
+    );
+  });
+};
+
+function fitCamera() {
+  const box = new THREE.Box3();
+  models.forEach(m => { if (m) box.expandByObject(m); });
+  const size = box.getSize(new THREE.Vector3()).length();
+  const center = box.getCenter(new THREE.Vector3());
+  controls.target.copy(center);
+  controls._spherical.radius = size * 1.5;
+  controls.update();
+}
+
+function showAll() {
+  setAllButtons(-1);
+  models.forEach((m) => {
+    if (!m) return;
+    m.visible = true;
+    m.traverse(child => {
+      if (!child.isMesh) return;
+      const orig = originalMaterials.get(child.uuid);
+      if (orig) {
+        child.material = orig.material;
+        child.material.transparent = orig.transparent;
+        child.material.opacity = orig.opacity;
+      }
+    });
+  });
+}
+
+function highlight(index) {
+  setAllButtons(index);
+  models.forEach((m, i) => {
+    if (!m) return;
+    m.visible = true;
+    if (i === index) {
+      m.traverse(child => {
+        if (!child.isMesh) return;
+        const orig = originalMaterials.get(child.uuid);
+        if (orig) {
+          child.material = orig.material;
+          child.material.transparent = orig.transparent;
+          child.material.opacity = orig.opacity;
+          child.material.emissive = new THREE.Color(0x332200);
+          child.material.emissiveIntensity = 0.3;
+        }
+      });
+    } else {
+      m.traverse(child => {
+        if (!child.isMesh) return;
+        const dimMat = child.material.clone();
+        dimMat.transparent = true;
+        dimMat.opacity = DIM_OPACITY;
+        dimMat.color = new THREE.Color(0x888888);
+        dimMat.emissive = new THREE.Color(0x000000);
+        child.material = dimMat;
+      });
+    }
+  });
+}
+
+function setAllButtons(activeIdx) {
+  const allBtns = document.querySelectorAll('.part-btn');
+  allBtns.forEach((btn, i) => {
+    btn.classList.remove('active');
+    if (i === 0 && activeIdx === -1) btn.classList.add('active');
+    if (i > 0 && i - 1 === activeIdx) btn.classList.add('active');
+  });
+}
+
+function resize() {
+  const w = viewer.clientWidth;
+  const h = viewer.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize();
+
+function animate() {
+  requestAnimationFrame(animate);
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
